@@ -127,7 +127,7 @@ Det vanliga 46elks-numret skickar först en HTTP-callback till `/call/<token>`. 
 | `POST /call/<token>` | 46elks callback för inkommande samtal |
 | `WS /media/<token>` | 46elks ljudanslutning; publikt endast via WSS |
 
-På Render lyssnar en HTTP-server på `0.0.0.0:PORT`, och Render terminerar den publika TLS-anslutningen. I lokalt `direct`-läge binds servern till `127.0.0.1`, så att den lokala inställningssidan inte oavsiktligt exponeras på nätverket. Annan hosting kräver ett uttryckligt val av bindning och en verifierad TLS-/proxygräns. 46elks-formatet `ulaw` vid 8 kHz motsvarar OpenAI-formatet `audio/pcmu`, så denna transport behöver ingen mellanliggande omsampling. Protokollmeddelanden, avbrott och avslut måste ändå hanteras på respektive sida. Se [46elks Realtime Voice](https://46elks.com/docs/realtime-voice) och [Render WebSockets](https://render.com/docs/websocket).
+På Render lyssnar en HTTP-server på `0.0.0.0:PORT`, och Render terminerar den publika TLS-anslutningen. I lokalt `direct`-läge binds servern till `127.0.0.1`, så att den lokala inställningssidan inte oavsiktligt exponeras på nätverket. Annan hosting kräver ett uttryckligt val av bindning och en verifierad TLS-/proxygräns. 46elks-formatet `alaw` (G.711 A-law, europeisk telefonistandard) vid 8 kHz motsvarar OpenAI-formatet `audio/pcma`, så denna transport behöver ingen mellanliggande omsampling. Protokollmeddelanden, avbrott och avslut måste ändå hanteras på respektive sida. Se [46elks Realtime Voice](https://46elks.com/docs/realtime-voice) och [Render WebSockets](https://render.com/docs/websocket).
 
 ### Inträdeskontroller
 
@@ -209,7 +209,7 @@ När `provider_bye` visar `reason:error` precis efter `ai_first_audio` kan
 Standard är `off`. Behåll `ALLOWED_CALLERS` begränsat och `PILOT_ENABLED=true`
 bara under ett övervakat prov. En `silence`-session skapar **ingen** OpenAI-anslutning,
 skickar en enda tvåsekunders Base64-kodad G.711 µ-law-tystnad i formatet
-`ulaw`, sedan `sync`, och väntar på 46elks kvittens före `bye`.
+`alaw`, sedan `sync`, och väntar på 46elks kvittens före `bye`.
 Telefonen kan vara helt tyst och ska avslutas automatiskt efter testet.
 `transport_probe_playback_ack` visar att 46elks accepterat och spelat upp
 ljud före `sync`; `provider_bye:error` före kvittens pekar på transportprotokollet.
@@ -231,7 +231,7 @@ Ett isolerat test bevisar inte att OpenAI-ljud fungerar under vanliga samtal.
 ## Paced silence: jämförelse med strömmad AI-uppspelning
 
 `AUDIO_PROBE_MODE=paced_silence` är ett **tillfälligt internt diagnostikläge**.
-Det använder samma protokoll `sending/ulaw` som normaldriften men skapar ingen
+Det använder samma protokoll `sending/alaw` som normaldriften men skapar ingen
 OpenAI-session. Det skickar 20 separata ljudpaket à 800 byte (100 ms vid 8 kHz),
 med cirka 100 ms mellan varje paket. Systemet skickar en enda `sync` efter
 sista paketet och väntar på 46elks kvittens innan `bye`. Det skickar aldrig

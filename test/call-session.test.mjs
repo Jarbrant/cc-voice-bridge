@@ -83,7 +83,7 @@ function setup(t, overrides = {}, admitResult = true) {
     ai.receive({
       type: 'response.output_audio.delta', response_id: id,
       item_id: `item_${id}`, content_index: 0,
-      delta: Buffer.alloc(bytes, 0xff).toString('base64'),
+      delta: Buffer.alloc(bytes, 0xd5).toString('base64'),
     });
   };
   t.after(() => {
@@ -127,8 +127,8 @@ test('startup audio waits for an acknowledged compatible AI configuration', t =>
   h.ai.open();
   h.ai.receive({ type: 'session.created', session: { id: 'synthetic_ai_session' } });
   const update = events(h.ai, 'session.update')[0];
-  assert.equal(update.session.audio.input.format.type, 'audio/pcmu');
-  assert.equal(update.session.audio.output.format.type, 'audio/pcmu');
+  assert.equal(update.session.audio.input.format.type, 'audio/pcma');
+  assert.equal(update.session.audio.output.format.type, 'audio/pcma');
   assert.deepEqual(update.session.tools, []);
   assert.equal(events(h.ai, 'input_audio_buffer.append').length, 0);
   assert.equal(events(h.ai, 'response.create').length, 0);
@@ -143,7 +143,7 @@ test('startup audio waits for an acknowledged compatible AI configuration', t =>
 test('an incompatible AI audio format ends the call before buffered audio or greeting is sent', t => {
   const h = setup(t);
   h.hello();
-  h.phone.receive({ t: 'audio', data: Buffer.alloc(80, 0xff).toString('base64') });
+  h.phone.receive({ t: 'audio', data: Buffer.alloc(80, 0xd5).toString('base64') });
   h.ai.open();
   h.ai.receive({ type: 'session.created' });
   const session = structuredClone(events(h.ai, 'session.update')[0].session);
@@ -169,7 +169,7 @@ test('barge-in clears unplayed audio even after response.done, without counting 
   const oldAudioCount = events(h.phone, 'audio').length;
   h.ai.receive({
     type: 'response.output_audio.delta', response_id: 'resp_A', item_id: 'item_resp_A', content_index: 0,
-    delta: Buffer.alloc(800, 0xff).toString('base64'),
+    delta: Buffer.alloc(800, 0xd5).toString('base64'),
   });
   h.advance(1000);
   assert.equal(events(h.phone, 'audio').length, oldAudioCount);
@@ -183,19 +183,20 @@ test('barge-in clears unplayed audio even after response.done, without counting 
 test('sync is sent exactly once after a complete response is drained, never during audio streaming', t => {
   const h = setup(t);
   h.ready();
-  h.beginOutput('resp_A', 4000);
+  // 1 s of audio; the 300 ms playback lead means ~0.6 s is out after 300 ms.
+  h.beginOutput('resp_A', 8000);
   h.advance(300);
-  assert.equal(events(h.phone, 'audio').length, 4);
+  assert.equal(events(h.phone, 'audio').length, 7);
   assert.equal(events(h.phone, 'sync').length, 0, 'no checkpoint while AI is still generating');
   h.ai.receive({ type: 'response.done', response: { id: 'resp_A', status: 'completed' } });
   assert.equal(events(h.phone, 'sync').length, 0, 'no checkpoint while queued audio remains');
-  h.advance(100);
-  assert.equal(events(h.phone, 'audio').length, 5);
+  h.advance(300);
+  assert.equal(events(h.phone, 'audio').length, 10);
   assert.equal(events(h.phone, 'sync').length, 1, 'one checkpoint after the final frame');
   assert.equal(h.logs.filter(x => x.event === 'playback_sync_sent').length, 1);
   h.phone.receive({ t: 'sync' });
   assert.equal(h.logs.filter(x => x.event === 'playback_sync_ack').length, 1);
-  assert.equal(h.call.output.acked, 4000);
+  assert.equal(h.call.output.acked, 8000);
   h.advance(500);
   assert.equal(events(h.phone, 'sync').length, 1, 'no duplicate sync');
 });
@@ -293,8 +294,8 @@ test('duration limit ends an active call and releases its slot once even without
 test('startup input buffering has a hard cap while the AI is not ready', t => {
   const h = setup(t);
   h.hello();
-  h.phone.receive({ t: 'audio', data: Buffer.alloc(40000, 0xff).toString('base64') });
-  h.phone.receive({ t: 'audio', data: Buffer.alloc(8, 0xff).toString('base64') });
+  h.phone.receive({ t: 'audio', data: Buffer.alloc(40000, 0xd5).toString('base64') });
+  h.phone.receive({ t: 'audio', data: Buffer.alloc(8, 0xd5).toString('base64') });
   assert.equal(h.call.finished, true);
   assert.equal(h.logs.at(-1).reason, 'input_queue_limit');
   assert.equal(events(h.ai, 'input_audio_buffer.append').length, 0);
@@ -307,7 +308,7 @@ test('output generation cannot accumulate beyond the bounded playback queue', t 
   h.beginOutput('resp_A', 1600); // Sends one frame, leaving 800 bytes queued.
   h.ai.receive({
     type: 'response.output_audio.delta', response_id: 'resp_A', item_id: 'item_resp_A', content_index: 0,
-    delta: Buffer.alloc(1600, 0xff).toString('base64'),
+    delta: Buffer.alloc(1600, 0xd5).toString('base64'),
   });
   assert.equal(h.call.finished, true);
   assert.equal(h.logs.at(-1).reason, 'output_queue_limit');
@@ -366,7 +367,7 @@ test('VAD without AI playback does not interrupt the telephony playback state', 
 test('diagnostic counters describe audio flow without recording audio or transcript', t => {
   const h = setup(t);
   h.ready();
-  h.phone.receive({ t: 'audio', data: Buffer.alloc(160, 0xff).toString('base64') });
+  h.phone.receive({ t: 'audio', data: Buffer.alloc(160, 0xd5).toString('base64') });
   h.beginOutput('resp_diagnostics', 800);
   h.phone.receive({ t: 'bye', reason: 'secret-provider-detail', message: 'PRIVATE_END_MESSAGE' });
   const end = h.logs.find(x => x.event === 'call_ended');
@@ -385,12 +386,12 @@ test('isolated silence probe never opens OpenAI and acknowledges playback before
   const h = setup(t, { audioProbeMode: 'silence' });
   h.hello();
   assert.equal(h.connections.length, 0);
-  assert.deepEqual(events(h.phone, 'sending'), [{ t: 'sending', format: 'ulaw' }]);
+  assert.deepEqual(events(h.phone, 'sending'), [{ t: 'sending', format: 'alaw' }]);
   assert.equal(events(h.phone, 'listening').length, 0);
   const audio = events(h.phone, 'audio');
   assert.equal(audio.length, 1);
   assert.equal(Buffer.from(audio[0].data, 'base64').length, 16000);
-  assert.equal(Buffer.from(audio[0].data, 'base64').every(x => x === 0xff), true);
+  assert.equal(Buffer.from(audio[0].data, 'base64').every(x => x === 0xd5), true);
   assert.equal(events(h.phone, 'sync').length, 1);
   assert.equal(events(h.phone, 'bye').length, 0);
   h.phone.receive({ t: 'sync' });
@@ -452,7 +453,7 @@ test('paced_silence sends 20 separate 800-byte packets at controlled intervals w
   for (const packet of packets) {
     const bytes = Buffer.from(packet.data, 'base64');
     assert.equal(bytes.length, 800);
-    assert.equal(bytes.every(x => x === 0xff), true);
+    assert.equal(bytes.every(x => x === 0xd5), true);
   }
   assert.equal(events(h.phone, 'sync').length, 1);
   assert.equal(events(h.phone, 'bye').length, 0);

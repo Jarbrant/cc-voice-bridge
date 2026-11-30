@@ -162,9 +162,9 @@ test('real local sockets exchange GA events and the documented G.711 audio forma
   const phone = await f.phone();
   phone.send(hello());
   await until(() => f.aiMessages.some(x => x.type === 'response.create'));
-  assert.ok(phone.messages.some(x => x.t === 'listening' && x.format === 'ulaw'));
-  assert.ok(phone.messages.some(x => x.t === 'sending' && x.format === 'ulaw'));
-  const audio = Buffer.alloc(160, 0xff).toString('base64');
+  assert.ok(phone.messages.some(x => x.t === 'listening' && x.format === 'alaw'));
+  assert.ok(phone.messages.some(x => x.t === 'sending' && x.format === 'alaw'));
+  const audio = Buffer.alloc(160, 0xd5).toString('base64');
   phone.send({ t: 'audio', data: audio });
   await until(() => f.aiMessages.some(x => x.type === 'input_audio_buffer.append'));
   assert.equal(f.aiMessages.find(x => x.type === 'input_audio_buffer.append').audio, audio);
