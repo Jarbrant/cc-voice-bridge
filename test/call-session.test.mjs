@@ -396,3 +396,73 @@ test('provider error classification does not reproduce free text or sensitive co
   assert.equal(classifyProviderError('confidential customer details'), 'unspecified');
   assert.equal(classifyProviderError({message:'x'}), 'unspecified');
 });
+
+
+test('paced_silence sends 20 separate 800-byte packets at controlled intervals with one sync', t => {
+  const h = setup(t, { audioProbeMode: 'paced_silence' });
+  h.hello();
+  assert.equal(h.connections.length, 0);
+  assert.equal(events(h.phone, 'sending').length, 1);
+  assert.equal(events(h.phone, 'listening').length, 0);
+  assert.equal(events(h.phone, 'audio').length, 0);
+  h.advance(50);
+  assert.equal(events(h.phone, 'audio').length, 1);
+  h.advance(50);
+  assert.equal(events(h.phone, 'audio').length, 1);
+  h.advance(100);
+  assert.equal(events(h.phone, 'audio').length, 2);
+  h.advance(1800);
+  const packets = events(h.phone, 'audio');
+  assert.equal(packets.length, 20);
+  for (const packet of packets) {
+    const bytes = Buffer.from(packet.data, 'base64');
+    assert.equal(bytes.length, 800);
+    assert.equal(bytes.every(x => x === 0xff), true);
+  }
+  assert.equal(events(h.phone, 'sync').length, 1);
+  assert.equal(events(h.phone, 'bye').length, 0);
+  assert.ok(h.logs.some(row => row.event === 'transport_probe_frames_sent' && row.frames === 20));
+  h.phone.receive({ t: 'sync' });
+  assert.equal(events(h.phone, 'bye').length, 1);
+  h.phone.receive({ t: 'bye', reason: 'normal' });
+  const ended = h.logs.find(row => row.event === 'call_ended');
+  assert.equal(ended.probe_mode, 'paced_silence');
+  assert.equal(ended.probe_acknowledged, true);
+  assert.equal(ended.output_packets, 20);
+  assert.equal(ended.output_bytes, 16000);
+  assert.equal(h.connections.length, 0);
+});
+
+test('paced_silence cannot accept early or duplicate sync as playback confirmation', t => {
+  const h = setup(t, { audioProbeMode: 'paced_silence' });
+  h.hello();
+  h.phone.receive({ t: 'sync' });
+  assert.equal(h.call.probeAcknowledged, false);
+  assert.equal(events(h.phone, 'bye').length, 0);
+  h.advance(2000);
+  h.phone.receive({ t: 'sync' });
+  h.phone.receive({ t: 'sync' });
+  assert.equal(events(h.phone, 'bye').length, 1);
+});
+
+test('paced_silence aborts on provider error without creating OpenAI session', t => {
+  const h = setup(t, { audioProbeMode: 'paced_silence' });
+  h.hello();
+  h.advance(300);
+  h.phone.receive({ t: 'bye', reason: 'error', message: 'invalid audio data with INTERNAL_SECRET' });
+  assert.equal(h.call.finished, true);
+  const ended = h.logs.find(row => row.event === 'call_ended');
+  assert.equal(ended.provider_error_category, 'audio_payload');
+  assert.equal(ended.probe_acknowledged, false);
+  assert.equal(h.connections.length, 0);
+  assert.equal(JSON.stringify(h.logs).includes('INTERNAL_SECRET'), false);
+});
+
+test('paced_silence stops with bounded timeout when provider never acknowledges', t => {
+  const h = setup(t, { audioProbeMode: 'paced_silence' });
+  h.hello();
+  h.advance(12_050);
+  assert.equal(h.call.finished, true);
+  assert.equal(h.logs.find(row => row.event === 'call_ended').reason, 'probe_timeout');
+  assert.equal(h.connections.length, 0);
+});

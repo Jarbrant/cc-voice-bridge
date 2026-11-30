@@ -226,3 +226,26 @@ kategorier som `audio_payload`, `audio_format`, `protocol`, `buffer`,
 `transport`, `timeout` och `unspecified`. Leverantörens ursprungliga
 `message` loggas inte och kan inte användas som instruktion.
 Ett isolerat test bevisar inte att OpenAI-ljud fungerar under vanliga samtal.
+
+
+## Paced silence: jämförelse med strömmad AI-uppspelning
+
+`AUDIO_PROBE_MODE=paced_silence` är ett **tillfälligt internt diagnostikläge**.
+Det använder samma protokoll `sending/ulaw` som normaldriften men skapar ingen
+OpenAI-session. Det skickar 20 separata ljudpaket à 800 byte (100 ms vid 8 kHz),
+med cirka 100 ms mellan varje paket. Systemet skickar en enda `sync` efter
+sista paketet och väntar på 46elks kvittens innan `bye`. Det skickar aldrig
+flera paket på en gång för att ta igen förseningar i timers. Maximal väntetid
+är 12 sekunder.
+
+Loggutfall att jämföra:
+
+- `transport_probe_started` ska visa `mode:paced_silence`.
+- `transport_probe_frames_sent` ska ange 20 paket, 16 000 byte.
+- `transport_probe_playback_ack` ska visa accepterad uppspelning.
+- `provider_bye` anger kategoriserad leverantörsorsak, aldrig leverantörens fritext.
+- `call_ended` visar `probe_mode:paced_silence`, `output_packets:20` och `probe_acknowledged:true` vid godkänd kvittens.
+
+**Sätt tillbaka `AUDIO_PROBE_MODE=off` och gör en ny deploy efter testet.**
+Nummer, token och API-nycklar ändras inte för testet. Exponerade token
+måste fortfarande roteras innan extern användning.
