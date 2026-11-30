@@ -180,35 +180,70 @@ test('barge-in clears unplayed audio even after response.done, without counting 
   assert.equal(events(h.phone, 'audio').length, oldAudioCount + 1);
 });
 
-test('truncation uses the last confirmed playback checkpoint rather than the latest sent bytes', t => {
+test('sync is sent exactly once after a complete response is drained, never during audio streaming', t => {
   const h = setup(t);
   h.ready();
   h.beginOutput('resp_A', 4000);
-  h.advance(300); // Four 100 ms frames, followed by a playback checkpoint.
-  assert.equal(events(h.phone, 'sync').length, 1);
-  h.phone.receive({ t: 'sync' });
-  h.advance(100); // One further frame has been sent but not acknowledged.
+  h.advance(300);
+  assert.equal(events(h.phone, 'audio').length, 4);
+  assert.equal(events(h.phone, 'sync').length, 0, 'no checkpoint while AI is still generating');
   h.ai.receive({ type: 'response.done', response: { id: 'resp_A', status: 'completed' } });
+  assert.equal(events(h.phone, 'sync').length, 0, 'no checkpoint while queued audio remains');
+  h.advance(100);
+  assert.equal(events(h.phone, 'audio').length, 5);
+  assert.equal(events(h.phone, 'sync').length, 1, 'one checkpoint after the final frame');
+  assert.equal(h.logs.filter(x => x.event === 'playback_sync_sent').length, 1);
+  h.phone.receive({ t: 'sync' });
+  assert.equal(h.logs.filter(x => x.event === 'playback_sync_ack').length, 1);
+  assert.equal(h.call.output.acked, 4000);
+  h.advance(500);
+  assert.equal(events(h.phone, 'sync').length, 1, 'no duplicate sync');
+});
+
+test('speech interruption while streaming uses only acknowledged audio, not sent bytes', t => {
+  const h = setup(t);
+  h.ready();
+  h.beginOutput('resp_A', 8000);
+  h.advance(300);
+  assert.equal(events(h.phone, 'sync').length, 0);
   h.ai.receive({ type: 'input_audio_buffer.speech_started' });
-  assert.equal(events(h.ai, 'conversation.item.truncate').at(-1).audio_end_ms, 400);
-  assert.equal(events(h.phone, 'audio').reduce((n, event) => n + Buffer.from(event.data, 'base64').length, 0), 4000);
+  assert.equal(events(h.phone, 'interrupt').length, 1);
+  assert.equal(events(h.ai, 'conversation.item.truncate').at(-1).audio_end_ms, 0);
+  assert.equal(h.call.queuedBytes, 0);
 });
 
 test('a late old playback acknowledgement cannot credit audio from the next response', t => {
   const h = setup(t);
   h.ready();
-  h.beginOutput('resp_A', 8000);
-  h.advance(300);
+  h.beginOutput('resp_A', 800);
+  h.ai.receive({ type: 'response.done', response: { id: 'resp_A', status: 'completed' } });
   assert.equal(events(h.phone, 'sync').length, 1);
   h.ai.receive({ type: 'input_audio_buffer.speech_started' });
-  h.beginOutput('resp_B', 8000);
-  h.advance(300);
-  h.phone.receive({ t: 'sync' }); // This belongs to A, and contains no identifying fields.
-  assert.equal(events(h.phone, 'sync').length, 2, 'a fresh checkpoint is requested after discarding the old one');
+  h.beginOutput('resp_B', 800);
+  h.phone.receive({ t: 'sync' }); // Late A ack has no identifying fields.
+  assert.equal(h.call.output.acked, 0);
+  h.ai.receive({ type: 'response.done', response: { id: 'resp_B', status: 'completed' } });
+  assert.equal(events(h.phone, 'sync').length, 2, 'new response gets its own end marker');
   h.ai.receive({ type: 'input_audio_buffer.speech_started' });
   const truncate = events(h.ai, 'conversation.item.truncate').at(-1);
   assert.equal(truncate.item_id, 'item_resp_B');
-  assert.equal(truncate.audio_end_ms, 0, 'the late A acknowledgement proves nothing about B');
+  assert.equal(truncate.audio_end_ms, 0, 'late A acknowledgement proves nothing about B');
+});
+
+test('provider error is distinguished from caller hangup without logging raw messages', t => {
+  const h = setup(t);
+  h.ready();
+  h.beginOutput('resp_A', 800);
+  h.phone.receive({ t: 'bye', reason: 'error', message: 'audio buffer failure PRIVATE_TOKEN' });
+  const bye = h.logs.find(x => x.event === 'provider_bye');
+  assert.equal(bye.error_category, 'buffer');
+  assert.equal(bye.ms_since_last_frame, 0);
+  assert.equal(bye.sync_sent_count, 0);
+  assert.equal(bye.pending_sync, false);
+  assert.equal(bye.queued_bytes, 0);
+  assert.equal(h.logs.find(x => x.event === 'call_ended').reason, 'provider_error');
+  assert.equal(JSON.stringify(h.logs).includes('PRIVATE_TOKEN'), false);
+  assert.equal(safeProviderReason('done'), 'done');
 });
 
 test('AI startup timeout aborts a pending connection and finalizes only once', t => {

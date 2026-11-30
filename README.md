@@ -249,3 +249,27 @@ Loggutfall att jämföra:
 **Sätt tillbaka `AUDIO_PROBE_MODE=off` och gör en ny deploy efter testet.**
 Nummer, token och API-nycklar ändras inte för testet. Exponerade token
 måste fortfarande roteras innan extern användning.
+
+
+## Diagnostisk ändring: sync först efter komplett AI-svar
+
+Efter ett godkänt isolerat prov med `paced_silence` i 20 paket ändras
+normaldriftens `sync` till **en markör först när hela AI-svaret är färdigt
+och den lokala ljudkön är tömd**. Tidigare skickades en första `sync`
+efter cirka 3200 byte mitt under ljudströmmen. Sändningstakt, ljudformat,
+paketstorlek och säkerhetstak lämnas oförändrade för att isolera effekten.
+
+Vid `provider_bye` loggas nu elapsed_ms, ms_since_last_frame, pending_sync,
+sync_sent_count och queued_bytes utan personuppgifter eller fritext från 46elks.
+46elks `reason:error` avslutar som `provider_error`, inte `caller_ended`.
+Orsaken `done` får en egen igenkänd kategori.
+
+**Avvägning:** Med `sync` endast i slutet finns ingen bekräftad
+uppspelningsposition under ett pågående svar. Vid avbrott används därför
+konservativt 0 ms för `conversation.item.truncate` fram till kvittens.
+Det kan innebära att AI tappar en del redan hörd kontext, men förhindrar
+att den felaktigt antar att kunden hört ord som ännu inte spelats upp.
+
+För nästa interna prov: håll `AUDIO_PROBE_MODE=off`, driftsätt senaste godkända
+commit och ring ett enda test. Jämför `ai_first_audio`,
+`playback_sync_sent`, `provider_bye` och `call_ended`.
