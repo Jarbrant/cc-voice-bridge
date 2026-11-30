@@ -1,0 +1,14 @@
+{
+  "name": "cc-voice-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Internt telefonljudprov: 46elks och OpenAI Realtime",
+  "type": "module",
+  "engines": { "node": ">=24 <25" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "test": "node --test",
+    "check": "node --check server.mjs && node --check lib/config.mjs && node --check lib/bridge.mjs && node --check lib/call-session.mjs"
+  },
+  "dependencies": { "ws": "8.23.1" }
+}

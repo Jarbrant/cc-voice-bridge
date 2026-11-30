@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: cc-voice-bridge
+    runtime: node
+    region: frankfurt
+    plan: free
+    numInstances: 1
+    buildCommand: npm ci && npm test
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeployTrigger: "off"
+    envVars:
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: BRIDGE_SECRET
+        generateValue: true
+      - key: PILOT_ENABLED
+        value: "false"
+      - key: ELKS_VOICE_NUMBER
+        value: ""
+      - key: ELKS_WEBSOCKET_NUMBER
+        value: ""
+      - key: ALLOWED_CALLERS
+        value: ""
+      - key: OPENAI_MODEL
+        value: gpt-realtime-2.1
+      - key: OPENAI_VOICE
+        value: marin
+      - key: PROXY_MODE
+        value: render
+      - key: MAX_CONCURRENT_CALLS
+        value: "3"
+      - key: MAX_CALL_SECONDS
+        value: "1200"
+      - key: MAX_CALLS_PER_HOUR
+        value: "10"

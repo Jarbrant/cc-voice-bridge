@@ -1,0 +1,304 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { performance } from 'node:perf_hooks';
+import { WebSocket } from 'ws';
+
+import { VoiceCall } from '../lib/call-session.mjs';
+import { loadConfig } from '../lib/config.mjs';
+
+class FakeSocket extends EventEmitter {
+  constructor(state = WebSocket.OPEN) {
+    super();
+    this.readyState = state;
+    this.bufferedAmount = 0;
+    this.sent = [];
+    this.terminateCalls = 0;
+    this.closeCalls = 0;
+  }
+  send(payload, callback) {
+    if (this.readyState !== WebSocket.OPEN) throw new Error('fake socket is not open');
+    this.sent.push(JSON.parse(payload));
+    callback?.();
+  }
+  receive(event) { this.emit('message', Buffer.from(JSON.stringify(event)), false); }
+  open() { this.readyState = WebSocket.OPEN; this.emit('open'); }
+  close() { this.closeCalls += 1; this.readyState = WebSocket.CLOSING; }
+  completeClose() { this.readyState = WebSocket.CLOSED; this.emit('close'); }
+  terminate() {
+    this.terminateCalls += 1;
+    if (this.readyState !== WebSocket.CLOSED) this.completeClose();
+  }
+  ping() { this.emit('pong'); }
+}
+
+function setup(t, overrides = {}, admitResult = true) {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const config = {
+    ...loadConfig({
+      BRIDGE_SECRET: 'TEST_ONLY_NOT_A_REAL_SECRET_0123456789abcdef',
+      ALLOWED_CALLERS: '+46700000001',
+      ELKS_VOICE_NUMBER: '+4680000001',
+      ELKS_WEBSOCKET_NUMBER: 'synthetic-websocket-number',
+    }),
+    ...overrides,
+  };
+  const phone = new FakeSocket();
+  const ai = new FakeSocket(WebSocket.CONNECTING);
+  const done = [];
+  const logs = [];
+  const connections = [];
+  const admissions = [];
+  const call = new VoiceCall(phone, config, {
+    connectAI: safetyId => { connections.push(safetyId); return ai; },
+    admit: callId => { admissions.push(callId); return admitResult; },
+    onDone: completed => done.push(completed),
+    log: row => logs.push(row),
+  });
+  const advance = ms => {
+    // Keep the monotonic clock consistent with interval execution without sleeping.
+    for (let left = ms; left > 0;) {
+      const step = Math.min(50, left);
+      now += step;
+      t.mock.timers.tick(step);
+      left -= step;
+    }
+  };
+  const hello = (changes = {}) => phone.receive({
+    t: 'hello', callid: 'c_synthetic_call_001',
+    from: '+46700000001', to: config.websocketNumber, ...changes,
+  });
+  const ready = () => {
+    hello();
+    ai.open();
+    ai.receive({ type: 'session.created', session: { id: 'synthetic_ai_session' } });
+    const update = ai.sent.find(event => event.type === 'session.update');
+    assert.ok(update, 'the session must be configured before it is used');
+    ai.receive({ type: 'session.updated', session: structuredClone(update.session) });
+  };
+  const beginOutput = (id, bytes = 8000) => {
+    ai.receive({ type: 'response.created', response: { id } });
+    ai.receive({
+      type: 'response.output_audio.delta', response_id: id,
+      item_id: `item_${id}`, content_index: 0,
+      delta: Buffer.alloc(bytes, 0xff).toString('base64'),
+    });
+  };
+  t.after(() => {
+    call.finish('test_cleanup');
+    phone.completeClose();
+    ai.completeClose();
+  });
+  return { call, phone, ai, config, done, logs, connections, admissions, advance, hello, ready, beginOutput };
+}
+
+const events = (socket, type) => socket.sent.filter(event => (event.type ?? event.t) === type);
+
+test('a caller outside the explicit pilot list cannot open a paid AI connection', t => {
+  const h = setup(t);
+  h.hello({ from: '+46700000002' });
+  assert.equal(h.connections.length, 0);
+  assert.equal(h.admissions.length, 0);
+  assert.equal(h.call.finished, true);
+  assert.equal(h.logs.at(-1).reason, 'invalid_hello');
+  h.phone.completeClose();
+  assert.equal(h.done.length, 1);
+});
+
+test('a rejected admission cannot open an AI connection even with a valid hello', t => {
+  const h = setup(t, {}, false);
+  h.hello();
+  assert.equal(h.admissions.length, 1);
+  assert.equal(h.connections.length, 0);
+  assert.equal(h.logs.at(-1).reason, 'admission_denied');
+});
+
+test('startup audio waits for an acknowledged compatible AI configuration', t => {
+  const h = setup(t);
+  h.hello();
+  const samples = Buffer.from([0, 1, 2, 3, 254, 255, 160, 128]).toString('base64');
+  h.phone.receive({ t: 'audio', data: samples });
+  assert.equal(events(h.ai, 'input_audio_buffer.append').length, 0);
+  assert.equal(h.connections.length, 1);
+  assert.match(h.connections[0], /^[a-f0-9]{64}$/);
+  assert.equal(h.connections[0].includes('+46700000001'), false);
+  h.ai.open();
+  h.ai.receive({ type: 'session.created', session: { id: 'synthetic_ai_session' } });
+  const update = events(h.ai, 'session.update')[0];
+  assert.equal(update.session.audio.input.format.type, 'audio/pcmu');
+  assert.equal(update.session.audio.output.format.type, 'audio/pcmu');
+  assert.deepEqual(update.session.tools, []);
+  assert.equal(events(h.ai, 'input_audio_buffer.append').length, 0);
+  assert.equal(events(h.ai, 'response.create').length, 0);
+  h.ai.receive({ type: 'session.updated', session: structuredClone(update.session) });
+  assert.deepEqual(events(h.ai, 'input_audio_buffer.append').map(event => event.audio), [samples]);
+  assert.equal(events(h.ai, 'response.create').length, 1);
+  h.phone.receive({ t: 'audio', data: samples });
+  assert.equal(events(h.ai, 'input_audio_buffer.append').length, 2);
+  assert.equal(h.call.finished, false);
+});
+
+test('an incompatible AI audio format ends the call before buffered audio or greeting is sent', t => {
+  const h = setup(t);
+  h.hello();
+  h.phone.receive({ t: 'audio', data: Buffer.alloc(80, 0xff).toString('base64') });
+  h.ai.open();
+  h.ai.receive({ type: 'session.created' });
+  const session = structuredClone(events(h.ai, 'session.update')[0].session);
+  session.audio.output.format = { type: 'audio/pcm', rate: 24000 };
+  h.ai.receive({ type: 'session.updated', session });
+  assert.equal(h.call.finished, true);
+  assert.equal(h.logs.at(-1).reason, 'incompatible_ai_configuration');
+  assert.equal(events(h.ai, 'input_audio_buffer.append').length, 0);
+  assert.equal(events(h.ai, 'response.create').length, 0);
+});
+
+test('barge-in clears unplayed audio even after response.done, without counting sent audio as heard', t => {
+  const h = setup(t);
+  h.ready();
+  h.beginOutput('resp_A', 8000);
+  assert.equal(events(h.phone, 'audio').length, 1);
+  h.ai.receive({ type: 'response.done', response: { id: 'resp_A', status: 'completed' } });
+  h.ai.receive({ type: 'input_audio_buffer.speech_started' });
+  assert.equal(events(h.phone, 'interrupt').length, 1);
+  assert.deepEqual(events(h.ai, 'conversation.item.truncate').at(-1), {
+    type: 'conversation.item.truncate', item_id: 'item_resp_A', content_index: 0, audio_end_ms: 0,
+  });
+  const oldAudioCount = events(h.phone, 'audio').length;
+  h.ai.receive({
+    type: 'response.output_audio.delta', response_id: 'resp_A', item_id: 'item_resp_A', content_index: 0,
+    delta: Buffer.alloc(800, 0xff).toString('base64'),
+  });
+  h.advance(1000);
+  assert.equal(events(h.phone, 'audio').length, oldAudioCount);
+  h.beginOutput('resp_B', 800);
+  const sent = h.phone.sent;
+  assert.equal(sent.at(-1).t, 'audio');
+  assert.equal(sent.at(-2).t, 'sending');
+  assert.equal(events(h.phone, 'audio').length, oldAudioCount + 1);
+});
+
+test('truncation uses the last confirmed playback checkpoint rather than the latest sent bytes', t => {
+  const h = setup(t);
+  h.ready();
+  h.beginOutput('resp_A', 4000);
+  h.advance(300); // Four 100 ms frames, followed by a playback checkpoint.
+  assert.equal(events(h.phone, 'sync').length, 1);
+  h.phone.receive({ t: 'sync' });
+  h.advance(100); // One further frame has been sent but not acknowledged.
+  h.ai.receive({ type: 'response.done', response: { id: 'resp_A', status: 'completed' } });
+  h.ai.receive({ type: 'input_audio_buffer.speech_started' });
+  assert.equal(events(h.ai, 'conversation.item.truncate').at(-1).audio_end_ms, 400);
+  assert.equal(events(h.phone, 'audio').reduce((n, event) => n + Buffer.from(event.data, 'base64').length, 0), 4000);
+});
+
+test('a late old playback acknowledgement cannot credit audio from the next response', t => {
+  const h = setup(t);
+  h.ready();
+  h.beginOutput('resp_A', 8000);
+  h.advance(300);
+  assert.equal(events(h.phone, 'sync').length, 1);
+  h.ai.receive({ type: 'input_audio_buffer.speech_started' });
+  h.beginOutput('resp_B', 8000);
+  h.advance(300);
+  h.phone.receive({ t: 'sync' }); // This belongs to A, and contains no identifying fields.
+  assert.equal(events(h.phone, 'sync').length, 2, 'a fresh checkpoint is requested after discarding the old one');
+  h.ai.receive({ type: 'input_audio_buffer.speech_started' });
+  const truncate = events(h.ai, 'conversation.item.truncate').at(-1);
+  assert.equal(truncate.item_id, 'item_resp_B');
+  assert.equal(truncate.audio_end_ms, 0, 'the late A acknowledgement proves nothing about B');
+});
+
+test('AI startup timeout aborts a pending connection and finalizes only once', t => {
+  const h = setup(t, { aiTimeoutMs: 250, closeTimeoutMs: 100 });
+  h.hello();
+  assert.equal(h.ai.readyState, WebSocket.CONNECTING);
+  h.advance(250);
+  assert.equal(h.call.finished, true);
+  assert.equal(h.ai.readyState, WebSocket.CLOSED);
+  assert.equal(h.ai.terminateCalls, 1);
+  h.phone.completeClose();
+  h.ai.emit('close');
+  h.phone.emit('close');
+  h.call.finish('duplicate_finish');
+  h.advance(500);
+  assert.equal(h.done.length, 1);
+  assert.equal(h.connections.length, 1);
+  assert.equal(events(h.ai, 'session.update').length, 0);
+});
+
+test('phone hangup during pending AI connection leaves no later cleanup timer or reconnect', t => {
+  const h = setup(t, { closeTimeoutMs: 100 });
+  h.hello();
+  h.phone.completeClose();
+  assert.equal(h.call.finished, true);
+  assert.equal(h.done.length, 1);
+  const terminations = h.ai.terminateCalls;
+  h.advance(1000);
+  assert.equal(h.done.length, 1);
+  assert.equal(h.connections.length, 1);
+  assert.equal(h.ai.terminateCalls, terminations, 'a released call must not retain a second termination timer');
+  assert.equal(h.phone.terminateCalls, 0, 'the already-closed phone must not retain a termination timer');
+});
+
+test('duration limit ends an active call and releases its slot once even without a close reply', t => {
+  const h = setup(t, { maxCallMs: 250, closeTimeoutMs: 100 });
+  h.ready();
+  h.advance(250);
+  assert.equal(h.logs.at(-1).reason, 'duration_limit');
+  assert.equal(h.call.finished, true);
+  h.advance(100);
+  assert.equal(h.done.length, 1);
+  assert.equal(h.ai.readyState, WebSocket.CLOSED);
+  assert.equal(h.phone.readyState, WebSocket.CLOSED);
+});
+
+test('startup input buffering has a hard cap while the AI is not ready', t => {
+  const h = setup(t);
+  h.hello();
+  h.phone.receive({ t: 'audio', data: Buffer.alloc(40000, 0xff).toString('base64') });
+  h.phone.receive({ t: 'audio', data: Buffer.alloc(8, 0xff).toString('base64') });
+  assert.equal(h.call.finished, true);
+  assert.equal(h.logs.at(-1).reason, 'input_queue_limit');
+  assert.equal(events(h.ai, 'input_audio_buffer.append').length, 0);
+  assert.equal(h.call.inputBytes, 0);
+});
+
+test('output generation cannot accumulate beyond the bounded playback queue', t => {
+  const h = setup(t, { maxOutputBytes: 1600 });
+  h.ready();
+  h.beginOutput('resp_A', 1600); // Sends one frame, leaving 800 bytes queued.
+  h.ai.receive({
+    type: 'response.output_audio.delta', response_id: 'resp_A', item_id: 'item_resp_A', content_index: 0,
+    delta: Buffer.alloc(1600, 0xff).toString('base64'),
+  });
+  assert.equal(h.call.finished, true);
+  assert.equal(h.logs.at(-1).reason, 'output_queue_limit');
+  assert.equal(h.call.queuedBytes, 0);
+  assert.equal(h.call.queue.length, 0);
+});
+
+test('socket backpressure ends the session instead of creating another unbounded queue', t => {
+  const h = setup(t);
+  h.ready();
+  h.phone.bufferedAmount = h.config.maxBufferedBytes;
+  h.beginOutput('resp_A', 800);
+  assert.equal(h.call.finished, true);
+  assert.equal(h.logs.at(-1).reason, 'backpressure');
+  assert.equal(events(h.phone, 'audio').length, 0);
+});
+
+test('provider transcripts, caller numbers, provider call IDs, and master credentials never enter logs', t => {
+  const h = setup(t);
+  h.ready();
+  h.ai.receive({ type: 'response.output_audio_transcript.delta', delta: 'PRIVATE_TRANSCRIPT_MARKER' });
+  h.ai.receive({ type: 'error', error: { message: 'PRIVATE_ERROR_CONTENT_MARKER' } });
+  const output = JSON.stringify(h.logs);
+  for (const forbidden of [
+    '+46700000001', 'c_synthetic_call_001', h.config.secret,
+    'PRIVATE_TRANSCRIPT_MARKER', 'PRIVATE_ERROR_CONTENT_MARKER',
+  ]) assert.equal(output.includes(forbidden), false, `the logs leaked ${forbidden}`);
+  assert.ok(h.logs.every(row => row.session === h.call.id));
+});
