@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { performance } from 'node:perf_hooks';
 import { WebSocket } from 'ws';
 
-import { VoiceCall } from '../lib/call-session.mjs';
+import { VoiceCall, safeProviderReason } from '../lib/call-session.mjs';
 import { loadConfig } from '../lib/config.mjs';
 
 class FakeSocket extends EventEmitter {
@@ -301,4 +301,46 @@ test('provider transcripts, caller numbers, provider call IDs, and master creden
     'PRIVATE_TRANSCRIPT_MARKER', 'PRIVATE_ERROR_CONTENT_MARKER',
   ]) assert.equal(output.includes(forbidden), false, `the logs leaked ${forbidden}`);
   assert.ok(h.logs.every(row => row.session === h.call.id));
+});
+
+
+test('provider end reason is classified without logging arbitrary provider messages', t => {
+  const h = setup(t);
+  h.ready();
+  h.phone.receive({ t: 'bye', reason: 'hangup', message: 'A caller name or untrusted provider diagnostic' });
+  assert.equal(h.logs.find(x => x.event === 'provider_bye').reason, 'hangup');
+  const end = h.logs.find(x => x.event === 'call_ended');
+  assert.equal(end.provider_reason, 'hangup');
+  assert.equal(end.reason, 'caller_ended');
+  assert.equal(end.ai_audio_generated, false);
+  assert.equal(JSON.stringify(h.logs).includes('caller name'), false);
+  assert.equal(safeProviderReason('secret-token-here'), 'other');
+  assert.equal(safeProviderReason({ reason: 'hangup' }), 'other');
+});
+
+test('VAD without AI playback does not interrupt the telephony playback state', t => {
+  const h = setup(t);
+  h.ready();
+  h.ai.receive({ type: 'input_audio_buffer.speech_started' });
+  assert.equal(events(h.phone, 'interrupt').length, 0);
+  assert.equal(events(h.phone, 'sending').length, 1);
+  assert.equal(h.call.needsSending, false);
+  assert.ok(h.logs.some(x => x.event === 'speech_detected_without_playback'));
+});
+
+test('diagnostic counters describe audio flow without recording audio or transcript', t => {
+  const h = setup(t);
+  h.ready();
+  h.phone.receive({ t: 'audio', data: Buffer.alloc(160, 0xff).toString('base64') });
+  h.beginOutput('resp_diagnostics', 800);
+  h.phone.receive({ t: 'bye', reason: 'secret-provider-detail', message: 'PRIVATE_END_MESSAGE' });
+  const end = h.logs.find(x => x.event === 'call_ended');
+  assert.equal(end.input_packets, 1);
+  assert.equal(end.output_packets, 1);
+  assert.equal(end.output_bytes, 800);
+  assert.equal(end.ai_audio_generated, true);
+  assert.equal(end.provider_reason, 'other');
+  assert.ok(h.logs.some(x => x.event === 'input_audio_started'));
+  assert.ok(h.logs.some(x => x.event === 'ai_first_audio'));
+  assert.ok(!JSON.stringify(h.logs).includes('PRIVATE_END_MESSAGE'));
 });

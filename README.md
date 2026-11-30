@@ -175,3 +175,28 @@ Konfigurationsunderlaget kontrollerades den 30 november 2026:
 - [Render: Free-begränsningar](https://render.com/docs/free)
 - [Render: WebSockets och omstarter](https://render.com/docs/websocket)
 - [Render: publika klientadresser och proxyförtroende](https://render.com/articles/host-pocketbase-on-render)
+
+
+## Felsökning av korta telefonsamtal (diagnostik v0.2)
+
+Denna version lägger till endast metadata och räknare, **inte** inspelning, transkript,
+telefonnummer, 46elks-callid, hemliga URL-token eller leverantörernas fritext.
+Efter ett kort samtal, filtrera Render-loggarna på det lokalt genererade sessions-id:t:
+
+- `call_admitted` och `audio_ready`: kopplingen startade.
+- `input_audio_started`: telefonen skickade faktiskt ljud mot AI:n.
+- `ai_first_audio`: AI:n genererade första ljudpaketet.
+- `speech_detected_without_playback`: VAD registrerade ljud utan att AI-ljud spelades; inget onödigt `interrupt` skickas till 46elks.
+- `caller_interrupt`: en pågående AI-uppspelning avbröts.
+- `provider_bye`: 46elks skickade `bye`. `reason` kategoriseras till en strikt tillåtelselista; leverantörens `message` loggas aldrig.
+- `transport_closed`: transporten stängdes innan ett dokumenterat `bye` togs emot.
+- `call_ended`: duration, `provider_reason` och räknare för in-/utgående ljudpaket.
+
+Om `provider_bye:hangup` inträffar efter några sekunder, pekar det mot att telefonsidan
+avslutade samtalet, men inte nödvändigtvis vem eller varför. Jämför tidslinjen hos
+46elks och låt testaren beskriva om talet hördes före avslutet. Undvik att
+driftsätta ytterligare ändringar under pågående samtal.
+
+**Viktigt:** tidigare skärmbilder delade en komplett privat webhookadress.
+Rotera `BRIDGE_SECRET` och uppdatera båda 46elks-adresserna innan framtida
+exponerade tester. Repo-filerna innehåller inga riktiga hemligheter.
