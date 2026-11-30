@@ -180,55 +180,44 @@ test('barge-in clears unplayed audio even after response.done, without counting 
   assert.equal(events(h.phone, 'audio').length, oldAudioCount + 1);
 });
 
-test('sync is sent exactly once after a complete response is drained, never during audio streaming', t => {
+test('normal calls never send sync and announce the format before every reply', t => {
   const h = setup(t);
   h.ready();
-  // 1 s of audio; the 300 ms playback lead means ~0.6 s is out after 300 ms.
   h.beginOutput('resp_A', 8000);
-  h.advance(300);
-  assert.equal(events(h.phone, 'audio').length, 7);
-  assert.equal(events(h.phone, 'sync').length, 0, 'no checkpoint while AI is still generating');
   h.ai.receive({ type: 'response.done', response: { id: 'resp_A', status: 'completed' } });
-  assert.equal(events(h.phone, 'sync').length, 0, 'no checkpoint while queued audio remains');
-  h.advance(300);
+  h.advance(2000);
   assert.equal(events(h.phone, 'audio').length, 10);
-  assert.equal(events(h.phone, 'sync').length, 1, 'one checkpoint after the final frame');
-  assert.equal(h.logs.filter(x => x.event === 'playback_sync_sent').length, 1);
-  h.phone.receive({ t: 'sync' });
-  assert.equal(h.logs.filter(x => x.event === 'playback_sync_ack').length, 1);
-  assert.equal(h.call.output.acked, 8000);
+  h.beginOutput('resp_B', 800);
+  h.ai.receive({ type: 'response.done', response: { id: 'resp_B', status: 'completed' } });
   h.advance(500);
-  assert.equal(events(h.phone, 'sync').length, 1, 'no duplicate sync');
+  assert.equal(events(h.phone, 'sync').length, 0, '46elks advises against sync for live AI audio');
+  const kinds = h.phone.sent.filter(x => x.t === 'sending' || x.t === 'audio').map(x => x.t);
+  assert.equal(kinds.filter(x => x === 'sending').length, 3, 'initial + one per reply');
+  assert.equal(kinds.at(-2), 'sending');
 });
 
-test('speech interruption while streaming uses only acknowledged audio, not sent bytes', t => {
+test('interruption truncates at the estimated played position, not at sent bytes', t => {
   const h = setup(t);
   h.ready();
   h.beginOutput('resp_A', 8000);
   h.advance(300);
-  assert.equal(events(h.phone, 'sync').length, 0);
+  const sentMs = h.call.output.sent / 8;
   h.ai.receive({ type: 'input_audio_buffer.speech_started' });
   assert.equal(events(h.phone, 'interrupt').length, 1);
-  assert.equal(events(h.ai, 'conversation.item.truncate').at(-1).audio_end_ms, 0);
+  const end = events(h.ai, 'conversation.item.truncate').at(-1).audio_end_ms;
+  assert.ok(end > 0 && end < sentMs, `played ${end} ms must be below sent ${sentMs} ms`);
   assert.equal(h.call.queuedBytes, 0);
 });
 
-test('a late old playback acknowledgement cannot credit audio from the next response', t => {
+test('caller speech after a reply has finished playing does not interrupt or truncate', t => {
   const h = setup(t);
   h.ready();
   h.beginOutput('resp_A', 800);
   h.ai.receive({ type: 'response.done', response: { id: 'resp_A', status: 'completed' } });
-  assert.equal(events(h.phone, 'sync').length, 1);
+  h.advance(1000);
   h.ai.receive({ type: 'input_audio_buffer.speech_started' });
-  h.beginOutput('resp_B', 800);
-  h.phone.receive({ t: 'sync' }); // Late A ack has no identifying fields.
-  assert.equal(h.call.output.acked, 0);
-  h.ai.receive({ type: 'response.done', response: { id: 'resp_B', status: 'completed' } });
-  assert.equal(events(h.phone, 'sync').length, 2, 'new response gets its own end marker');
-  h.ai.receive({ type: 'input_audio_buffer.speech_started' });
-  const truncate = events(h.ai, 'conversation.item.truncate').at(-1);
-  assert.equal(truncate.item_id, 'item_resp_B');
-  assert.equal(truncate.audio_end_ms, 0, 'late A acknowledgement proves nothing about B');
+  assert.equal(events(h.phone, 'interrupt').length, 0);
+  assert.equal(events(h.ai, 'conversation.item.truncate').length, 0);
 });
 
 test('provider error is distinguished from caller hangup without logging raw messages', t => {
