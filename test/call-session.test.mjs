@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { performance } from 'node:perf_hooks';
 import { WebSocket } from 'ws';
 
-import { VoiceCall, safeProviderReason } from '../lib/call-session.mjs';
+import { VoiceCall, safeProviderReason, classifyProviderError } from '../lib/call-session.mjs';
 import { loadConfig } from '../lib/config.mjs';
 
 class FakeSocket extends EventEmitter {
@@ -343,4 +343,56 @@ test('diagnostic counters describe audio flow without recording audio or transcr
   assert.ok(h.logs.some(x => x.event === 'input_audio_started'));
   assert.ok(h.logs.some(x => x.event === 'ai_first_audio'));
   assert.ok(!JSON.stringify(h.logs).includes('PRIVATE_END_MESSAGE'));
+});
+
+
+test('isolated silence probe never opens OpenAI and acknowledges playback before bye', t => {
+  const h = setup(t, { audioProbeMode: 'silence' });
+  h.hello();
+  assert.equal(h.connections.length, 0);
+  assert.deepEqual(events(h.phone, 'sending'), [{ t: 'sending', format: 'ulaw' }]);
+  assert.equal(events(h.phone, 'listening').length, 0);
+  const audio = events(h.phone, 'audio');
+  assert.equal(audio.length, 1);
+  assert.equal(Buffer.from(audio[0].data, 'base64').length, 16000);
+  assert.equal(Buffer.from(audio[0].data, 'base64').every(x => x === 0xff), true);
+  assert.equal(events(h.phone, 'sync').length, 1);
+  assert.equal(events(h.phone, 'bye').length, 0);
+  h.phone.receive({ t: 'sync' });
+  assert.equal(events(h.phone, 'bye').length, 1);
+  assert.ok(h.logs.some(x => x.event === 'transport_probe_playback_ack'));
+  h.phone.receive({ t: 'bye', reason: 'hangup' });
+  const result = h.logs.find(x => x.event === 'call_ended');
+  assert.equal(result.probe_acknowledged, true);
+  assert.equal(result.probe_mode, 'silence');
+  assert.equal(h.connections.length, 0);
+});
+
+test('probe detects provider error before sync and logs only safe categories', t => {
+  const h = setup(t, { audioProbeMode: 'silence' });
+  h.hello();
+  h.phone.receive({ t: 'bye', reason: 'error', message: 'invalid audio payload including SENSITIVE' });
+  const bye = h.logs.find(x => x.event === 'provider_bye');
+  assert.equal(bye.reason, 'error');
+  assert.equal(bye.error_category, 'audio_payload');
+  assert.equal(JSON.stringify(h.logs).includes('SENSITIVE'), false);
+  assert.equal(h.logs.find(x => x.event === 'call_ended').probe_acknowledged, false);
+  assert.equal(h.connections.length, 0);
+});
+
+test('probe timeout is bounded and does not create a paid session', t => {
+  const h = setup(t, { audioProbeMode: 'silence' });
+  h.hello();
+  h.advance(8050);
+  assert.equal(h.call.finished, true);
+  assert.equal(h.logs.find(x => x.event === 'call_ended').reason, 'probe_timeout');
+  assert.equal(h.connections.length, 0);
+});
+
+test('provider error classification does not reproduce free text or sensitive content', () => {
+  assert.equal(classifyProviderError('Invalid audio payload, secret abc'), 'audio_payload');
+  assert.equal(classifyProviderError('Unknown message type'), 'protocol');
+  assert.equal(classifyProviderError('Unsupported audio format'), 'audio_format');
+  assert.equal(classifyProviderError('confidential customer details'), 'unspecified');
+  assert.equal(classifyProviderError({message:'x'}), 'unspecified');
 });

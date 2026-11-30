@@ -200,3 +200,29 @@ driftsätta ytterligare ändringar under pågående samtal.
 **Viktigt:** tidigare skärmbilder delade en komplett privat webhookadress.
 Rotera `BRIDGE_SECRET` och uppdatera båda 46elks-adresserna innan framtida
 exponerade tester. Repo-filerna innehåller inga riktiga hemligheter.
+
+
+## Isolerat 46elks-transportprov (2026-11-30)
+
+När `provider_bye` visar `reason:error` precis efter `ai_first_audio` kan
+`AUDIO_PROBE_MODE=silence` användas för ett avgränsat **internt** test.
+Standard är `off`. Behåll `ALLOWED_CALLERS` begränsat och `PILOT_ENABLED=true`
+bara under ett övervakat prov. En `silence`-session skapar **ingen** OpenAI-anslutning,
+skickar en enda tvåsekunders Base64-kodad G.711 µ-law-tystnad i formatet
+`ulaw`, sedan `sync`, och väntar på 46elks kvittens före `bye`.
+Telefonen kan vara helt tyst och ska avslutas automatiskt efter testet.
+`transport_probe_playback_ack` visar att 46elks accepterat och spelat upp
+ljud före `sync`; `provider_bye:error` före kvittens pekar på transportprotokollet.
+`transport_probe_no_ack` inträffar om kvittensen uteblir efter åtta sekunder.
+
+**Instruktion:** lägg `AUDIO_PROBE_MODE=silence` i Render Environment, gör en
+manuell driftsättning och ring en gång från ett tillåtet testnummer.
+Kontrollera `transport_probe_started`, `transport_probe_playback_ack`,
+`provider_bye` och `call_ended`. Ändra därefter tillbaka till
+`AUDIO_PROBE_MODE=off` och driftsätt igen. Rör inte 46elks-numren.
+
+Vid fel loggas nu `provider_bye.error_category` med enbart begränsade
+kategorier som `audio_payload`, `audio_format`, `protocol`, `buffer`,
+`transport`, `timeout` och `unspecified`. Leverantörens ursprungliga
+`message` loggas inte och kan inte användas som instruktion.
+Ett isolerat test bevisar inte att OpenAI-ljud fungerar under vanliga samtal.
