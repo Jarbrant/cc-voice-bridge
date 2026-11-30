@@ -49,6 +49,11 @@ test('phone turn detection preserves the 450 ms silence window', () => {
   assert.equal(session.audio.input.turn_detection.silence_duration_ms, 450);
 });
 
+test('phone trial uses threshold 0.4', () => {
+  const { session } = realtimeConfiguration({ voice: 'coral' });
+  assert.equal(session.audio.input.turn_detection.threshold, 0.4);
+});
+
 test('known AI rejection is diagnosed safely and closes startup exactly once', t => {
   const h = setup(t);
   h.receive({ type: 'error', error: {
@@ -84,4 +89,9 @@ test('unknown AI diagnostic fields cannot leak arbitrary content', t => {
   assert.equal(diagnostic.param, 'other');
   assert.equal(diagnostic.stage, 'conversation');
   assert.equal(JSON.stringify(h.logs).includes('PRIVATE_'), false);
+});
+
+test('phone trial omits input noise reduction', () => {
+  const { session } = realtimeConfiguration({ voice: 'coral' });
+  assert.equal(Object.hasOwn(session.audio.input, 'noise_reduction'), false);
 });
