@@ -1,10 +1,17 @@
 import { fileURLToPath } from 'node:url';
 import { ServerOptions, cli, defineAgent, voice } from '@livekit/agents';
 import * as openai from '@livekit/agents-plugin-openai';
-import { TelephonyBackgroundVoiceCancellation } from '@livekit/noise-cancellation-node';
 import { AGENT_NAME, GREETING, INSTRUCTIONS, isAllowedCaller, loadLivekitConfig, maskNumber } from './lib/livekit-config.mjs';
+import { noiseCancellationEnabled } from './lib/nc.mjs';
 
 const log = (event, fields = {}) => console.log(JSON.stringify({ event, ...fields }));
+
+// Loaded only when enabled: the native model alone can exceed a 512 MB plan.
+async function inputOptions() {
+  if (!noiseCancellationEnabled()) return {};
+  const { TelephonyBackgroundVoiceCancellation } = await import('@livekit/noise-cancellation-node');
+  return { noiseCancellation: TelephonyBackgroundVoiceCancellation() };
+}
 
 export default defineAgent({
   entry: async (ctx) => {
@@ -18,7 +25,7 @@ export default defineAgent({
       return;
     }
     const startedAt = Date.now();
-    log('lk_call_admitted', { caller: maskNumber(number) });
+    log('lk_call_admitted', { caller: maskNumber(number), noise_cancellation: noiseCancellationEnabled() });
 
     const session = new voice.AgentSession({
       llm: new openai.realtime.RealtimeModel({
@@ -44,7 +51,7 @@ export default defineAgent({
     await session.start({
       agent: new voice.Agent({ instructions: INSTRUCTIONS }),
       room: ctx.room,
-      inputOptions: { noiseCancellation: TelephonyBackgroundVoiceCancellation() },
+      inputOptions: await inputOptions(),
     });
     session.generateReply({ instructions: GREETING });
   },
@@ -54,8 +61,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   cli.runApp(new ServerOptions({
     agent: fileURLToPath(import.meta.url),
     agentName: AGENT_NAME,
-    // Render Free has 512 MB; keep one warm job process and the worker's
-    // health server off the public port, which the bridge already owns.
+    // One warm job process (one call at a time) so calls start without a cold
+    // fork; the worker's health server stays off the bridge's public port.
     numIdleProcesses: 1,
     host: '127.0.0.1',
     port: Number(process.env.LIVEKIT_AGENT_PORT || 8081),
