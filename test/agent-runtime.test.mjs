@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { idleJobProcesses, memorySnapshot } from '../lib/agent-runtime.mjs';
+import { ServerOptions } from '@livekit/agents';
 
-test('Low-memory plan defaults to no prewarmed LiveKit job process', () => {
-  assert.equal(idleJobProcesses({}), 0);
-  assert.equal(idleJobProcesses({ LIVEKIT_IDLE_PROCESSES: '0' }), 0);
+test('Low-memory plan limits LiveKit to one warm job process', () => {
+  assert.equal(idleJobProcesses({}), 1);
   assert.equal(idleJobProcesses({ LIVEKIT_IDLE_PROCESSES: '1' }), 1);
+  const opts = new ServerOptions({ agent: 'agent.mjs', production: true, numIdleProcesses: idleJobProcesses({}) });
+  assert.equal(opts.numIdleProcesses, 1);
+});
+
+test('LiveKit 1.11.0 does not honor explicit zero in production', () => {
+  const fallback = new ServerOptions({ agent: 'agent.mjs', production: true });
+  const zero = new ServerOptions({ agent: 'agent.mjs', production: true, numIdleProcesses: 0 });
+  assert.equal(zero.numIdleProcesses, fallback.numIdleProcesses);
 });
 
 test('Reject invalid idle-process configuration', () => {
-  for (const value of ['2', '-1', 'true', 'garbage', '']) {
+  for (const value of ['0', '2', '-1', 'true', 'garbage', '']) {
     assert.throws(() => idleJobProcesses({ LIVEKIT_IDLE_PROCESSES: value }), /LIVEKIT_IDLE_PROCESSES/);
   }
 });
