@@ -43,6 +43,7 @@ function setup(t, overrides = {}, admitResult = true) {
       ELKS_VOICE_NUMBER: '+4680000001',
       ELKS_WEBSOCKET_NUMBER: 'synthetic-websocket-number',
     }),
+    greetingGuardMs: 0,
     ...overrides,
   };
   const phone = new FakeSocket();
@@ -490,4 +491,49 @@ test('paced_silence stops with bounded timeout when provider never acknowledges'
   assert.equal(h.call.finished, true);
   assert.equal(h.logs.find(row => row.event === 'call_ended').reason, 'probe_timeout');
   assert.equal(h.connections.length, 0);
+});
+
+test('line noise during the greeting neither reaches the AI nor erases the greeting', t => {
+  const h = setup(t, { greetingGuardMs: 8000 });
+  h.hello();
+  const noise = Buffer.alloc(160, 0xd4).toString('base64');
+  h.phone.receive({ t: 'audio', data: noise });
+  h.ai.open();
+  h.ai.receive({ type: 'session.created' });
+  h.ai.receive({ type: 'session.updated', session: structuredClone(events(h.ai, 'session.update')[0].session) });
+  assert.equal(events(h.ai, 'input_audio_buffer.append').length, 0, 'startup noise is discarded');
+  h.beginOutput('resp_greet', 8000);
+  h.phone.receive({ t: 'audio', data: noise });
+  h.ai.receive({ type: 'input_audio_buffer.speech_started' });
+  assert.equal(events(h.phone, 'interrupt').length, 0);
+  assert.equal(events(h.ai, 'input_audio_buffer.append').length, 0);
+  h.ai.receive({ type: 'response.done', response: { id: 'resp_greet', status: 'completed' } });
+  h.advance(1500);
+  assert.equal(events(h.ai, 'input_audio_buffer.clear').length, 1, 'guard ends once the greeting has played');
+  h.phone.receive({ t: 'audio', data: noise });
+  assert.equal(events(h.ai, 'input_audio_buffer.append').length, 1, 'caller is heard after the greeting');
+  assert.equal(h.call.finished, false);
+});
+
+test('the greeting guard has a hard time limit even if the greeting never finishes', t => {
+  const h = setup(t, { greetingGuardMs: 2000 });
+  h.ready();
+  h.advance(2100);
+  h.phone.receive({ t: 'audio', data: Buffer.alloc(160, 0xd5).toString('base64') });
+  assert.equal(events(h.ai, 'input_audio_buffer.append').length, 1);
+});
+
+test('audio in a further item of the same reply keeps playing instead of ending the call', t => {
+  const h = setup(t);
+  h.ready();
+  h.beginOutput('resp_A', 800);
+  h.ai.receive({
+    type: 'response.output_audio.delta', response_id: 'resp_A', item_id: 'item_second', content_index: 1,
+    delta: Buffer.alloc(800, 0xd5).toString('base64'),
+  });
+  h.advance(300);
+  assert.equal(h.call.finished, false);
+  assert.equal(events(h.phone, 'audio').length, 2);
+  h.ai.receive({ type: 'input_audio_buffer.speech_started' });
+  assert.equal(events(h.ai, 'conversation.item.truncate').at(-1).item_id, 'item_second');
 });

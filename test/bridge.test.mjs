@@ -158,7 +158,7 @@ test('the fourth waiting socket is refused even before any hello arrives', async
 });
 
 test('real local sockets exchange GA events and the documented G.711 audio format', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { config: { greetingGuardMs: 0 } });
   const phone = await f.phone();
   phone.send(hello());
   await until(() => f.aiMessages.some(x => x.type === 'response.create'));
