@@ -4,11 +4,21 @@
   "private": true,
   "description": "Internt telefonljudprov: 46elks och OpenAI Realtime",
   "type": "module",
-  "engines": { "node": ">=24 <25" },
+  "engines": {
+    "node": ">=24 <25"
+  },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.mjs",
+    "agent": "node --env-file-if-exists=.env agent.mjs start",
     "test": "node --test",
-    "check": "node --check server.mjs && node --check lib/config.mjs && node --check lib/bridge.mjs && node --check lib/call-session.mjs"
+    "check": "node --check server.mjs && node --check agent.mjs && node --check lib/config.mjs && node --check lib/bridge.mjs && node --check lib/call-session.mjs && node --check lib/livekit-config.mjs"
   },
-  "dependencies": { "ws": "8.23.1" }
+  "dependencies": {
+    "@livekit/agents": "1.11.0",
+    "@livekit/agents-plugin-openai": "1.11.0",
+    "@livekit/noise-cancellation-node": "0.3.1",
+    "@livekit/rtc-node": "1.2.3",
+    "ws": "8.23.1",
+    "zod": "4.1.12"
+  }
 }

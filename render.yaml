@@ -34,3 +34,11 @@ services:
         value: "1200"
       - key: MAX_CALLS_PER_HOUR
         value: "10"
+      - key: LIVEKIT_AGENT_ENABLED
+        value: "false"
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
