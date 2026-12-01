@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { performance } from 'node:perf_hooks';
 import { WebSocket } from 'ws';
 
-import { VoiceCall, safeProviderReason, classifyProviderError } from '../lib/call-session.mjs';
+import { VoiceCall, realtimeConfiguration, safeProviderReason, classifyProviderError } from '../lib/call-session.mjs';
 import { loadConfig } from '../lib/config.mjs';
 
 class FakeSocket extends EventEmitter {
@@ -44,6 +44,7 @@ function setup(t, overrides = {}, admitResult = true) {
       ELKS_WEBSOCKET_NUMBER: 'synthetic-websocket-number',
     }),
     greetingGuardMs: 0,
+    interruptsEnabled: true,
     ...overrides,
   };
   const phone = new FakeSocket();
@@ -536,4 +537,31 @@ test('audio in a further item of the same reply keeps playing instead of ending 
   assert.equal(events(h.phone, 'audio').length, 2);
   h.ai.receive({ type: 'input_audio_buffer.speech_started' });
   assert.equal(events(h.ai, 'conversation.item.truncate').at(-1).item_id, 'item_second');
+});
+
+test('with interruptions off, caller sound during an AI reply neither stops it nor reaches the AI', t => {
+  const h = setup(t, { interruptsEnabled: false });
+  h.ready();
+  const update = events(h.ai, 'session.update').at(-1);
+  assert.equal(update.session.audio.input.turn_detection.interrupt_response, false);
+  h.beginOutput('resp_A', 8000);
+  const appendsBefore = events(h.ai, 'input_audio_buffer.append').length;
+  h.phone.receive({ t: 'audio', data: Buffer.alloc(160, 0xd5).toString('base64') });
+  assert.equal(events(h.ai, 'input_audio_buffer.append').length, appendsBefore);
+  h.ai.receive({ type: 'input_audio_buffer.speech_started' });
+  h.beginOutput('resp_B', 800);
+  assert.equal(events(h.phone, 'interrupt').length, 0);
+  assert.equal(events(h.ai, 'conversation.item.truncate').length, 0);
+  assert.ok(h.logs.some(row => row.event === 'caller_speech_ignored'));
+  h.ai.receive({ type: 'response.done', response: { id: 'resp_B', status: 'completed' } });
+  h.advance(3000);
+  h.phone.receive({ t: 'audio', data: Buffer.alloc(160, 0xd5).toString('base64') });
+  assert.equal(events(h.ai, 'input_audio_buffer.append').length, appendsBefore + 1);
+});
+
+test('the deployed default keeps interruptions off', () => {
+  assert.equal(realtimeConfiguration({ voice: 'marin', interruptsEnabled: loadConfig({
+    BRIDGE_SECRET: 'TEST_ONLY_NOT_A_REAL_SECRET_0123456789abcdef', ALLOWED_CALLERS: '+46700000001',
+    ELKS_VOICE_NUMBER: '+4680000001', ELKS_WEBSOCKET_NUMBER: 'synthetic-websocket-number',
+  }).interruptsEnabled }).session.audio.input.turn_detection.interrupt_response, false);
 });
