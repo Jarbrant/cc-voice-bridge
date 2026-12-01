@@ -4,6 +4,7 @@ import { loadConfig } from './lib/config.mjs';
 import { createBridge } from './lib/bridge.mjs';
 import { livekitEnabled, loadLivekitConfig } from './lib/livekit-config.mjs';
 import { agentHeapMb } from './lib/nc.mjs';
+import { memorySnapshot } from './lib/agent-runtime.mjs';
 
 // The LiveKit agent runs as a supervised child so a crash in the media stack
 // cannot take down the HTTP bridge and health check that Render watches.
@@ -14,9 +15,12 @@ function startLivekitAgent() {
   const run = () => {
     child = spawn(process.execPath, [`--max-old-space-size=${heapMb}`, fileURLToPath(new URL('./agent.mjs', import.meta.url)), 'start'], { stdio: 'inherit', env: process.env });
     const startedAt = Date.now();
-    console.log(JSON.stringify({ event: 'lk_agent_started', heap_mb: heapMb }));
-    child.on('exit', (code) => {
-      console.log(JSON.stringify({ event: 'lk_agent_exited', code }));
+    console.log(JSON.stringify({ event: 'lk_agent_started', heap_mb: heapMb, ...memorySnapshot() }));
+    child.on('error', (error) => {
+      console.error(JSON.stringify({ event: 'lk_agent_spawn_error', type: error?.code || error?.name || 'unknown' }));
+    });
+    child.on('exit', (code, signal) => {
+      console.log(JSON.stringify({ event: 'lk_agent_exited', code, signal, ...memorySnapshot() }));
       if (stopping) return;
       delay = Date.now() - startedAt > 60_000 ? 2_000 : Math.min(delay * 2, 60_000);
       setTimeout(run, delay);

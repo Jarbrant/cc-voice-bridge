@@ -3,6 +3,7 @@ import { ServerOptions, cli, defineAgent, voice } from '@livekit/agents';
 import * as openai from '@livekit/agents-plugin-openai';
 import { AGENT_NAME, GREETING, INSTRUCTIONS, isAllowedCaller, loadLivekitConfig, maskNumber } from './lib/livekit-config.mjs';
 import { noiseCancellationEnabled } from './lib/nc.mjs';
+import { idleJobProcesses, memorySnapshot } from './lib/agent-runtime.mjs';
 
 const log = (event, fields = {}) => console.log(JSON.stringify({ event, ...fields }));
 const errorType = (error) => error?.constructor?.name || 'unknown';
@@ -16,7 +17,7 @@ async function inputOptions() {
 
 export default defineAgent({
   entry: async (ctx) => {
-    log('lk_job_entry_started');
+    log('lk_job_entry_started', memorySnapshot());
     try {
     const config = loadLivekitConfig();
     await ctx.connect();
@@ -75,13 +76,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     agentName: AGENT_NAME,
     // One warm job process (one call at a time) so calls start without a cold
     // fork; the worker's health server stays off the bridge's public port.
-    numIdleProcesses: 1,
+    numIdleProcesses: idleJobProcesses(),
     // Log whether LiveKit has actually assigned a job, not just offered it.
     requestFunc: async (job) => {
       log('lk_job_offer_received');
       try {
         await job.accept();
-        log('lk_job_accepted');
+        log('lk_job_accepted', memorySnapshot());
       } catch (error) {
         log('lk_job_accept_error', { type: errorType(error) });
         throw error;
