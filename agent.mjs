@@ -57,7 +57,7 @@ export default defineAgent({
     await session.start({
       agent: new voice.Agent({ instructions: INSTRUCTIONS }),
       room: ctx.room,
-      inputOptions: { audioOptions: await inputOptions() },
+      inputOptions: await inputOptions(),
     });
     log('lk_session_started');
     session.generateReply({ instructions: GREETING });
