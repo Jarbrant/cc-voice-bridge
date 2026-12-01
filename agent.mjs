@@ -5,6 +5,7 @@ import { AGENT_NAME, GREETING, INSTRUCTIONS, isAllowedCaller, loadLivekitConfig,
 import { noiseCancellationEnabled } from './lib/nc.mjs';
 
 const log = (event, fields = {}) => console.log(JSON.stringify({ event, ...fields }));
+const errorType = (error) => error?.constructor?.name || 'unknown';
 
 // Loaded only when enabled: the native model alone can exceed a 512 MB plan.
 async function inputOptions() {
@@ -15,9 +16,13 @@ async function inputOptions() {
 
 export default defineAgent({
   entry: async (ctx) => {
+    log('lk_job_entry_started');
+    try {
     const config = loadLivekitConfig();
     await ctx.connect();
+    log('lk_room_connected');
     const caller = await ctx.waitForParticipant();
+    log('lk_participant_found', { kind: caller.kind });
     const number = caller.attributes?.['sip.phoneNumber'];
     if (!isAllowedCaller(caller.attributes, config.allowedCallers)) {
       log('lk_call_rejected', { caller: maskNumber(number) });
@@ -46,14 +51,21 @@ export default defineAgent({
       clearTimeout(limit);
       log('lk_call_ended', { duration_ms: Date.now() - startedAt });
     });
-    session.on('error', (e) => log('lk_session_error', { type: e?.error?.constructor?.name ?? 'unknown' }));
+    session.on('error', (e) => log('lk_session_error', { type: errorType(e?.error), code: typeof e?.error?.code === 'string' ? e.error.code.slice(0, 60) : undefined }));
 
+    log('lk_session_starting');
     await session.start({
       agent: new voice.Agent({ instructions: INSTRUCTIONS }),
       room: ctx.room,
-      inputOptions: await inputOptions(),
+      inputOptions: { audioOptions: await inputOptions() },
     });
+    log('lk_session_started');
     session.generateReply({ instructions: GREETING });
+    log('lk_greeting_requested');
+    } catch (error) {
+      log('lk_job_entry_error', { type: errorType(error), code: typeof error?.code === 'string' ? error.code.slice(0, 60) : undefined });
+      throw error;
+    }
   },
 });
 
@@ -64,6 +76,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     // One warm job process (one call at a time) so calls start without a cold
     // fork; the worker's health server stays off the bridge's public port.
     numIdleProcesses: 1,
+    // Log whether LiveKit has actually assigned a job, not just offered it.
+    requestFunc: async (job) => {
+      log('lk_job_offer_received');
+      try {
+        await job.accept();
+        log('lk_job_accepted');
+      } catch (error) {
+        log('lk_job_accept_error', { type: errorType(error) });
+        throw error;
+      }
+    },
     host: '127.0.0.1',
     port: Number(process.env.LIVEKIT_AGENT_PORT || 8081),
   }));
