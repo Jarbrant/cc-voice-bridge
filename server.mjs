@@ -3,15 +3,18 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig } from './lib/config.mjs';
 import { createBridge } from './lib/bridge.mjs';
 import { livekitEnabled, loadLivekitConfig } from './lib/livekit-config.mjs';
+import { agentHeapMb } from './lib/nc.mjs';
 
 // The LiveKit agent runs as a supervised child so a crash in the media stack
 // cannot take down the HTTP bridge and health check that Render watches.
+// Its heap is capped; forked job processes inherit the flag via execArgv.
 function startLivekitAgent() {
   let child = null, stopping = false, delay = 2_000;
+  const heapMb = agentHeapMb();
   const run = () => {
-    child = spawn(process.execPath, [fileURLToPath(new URL('./agent.mjs', import.meta.url)), 'start'], { stdio: 'inherit', env: process.env });
+    child = spawn(process.execPath, [`--max-old-space-size=${heapMb}`, fileURLToPath(new URL('./agent.mjs', import.meta.url)), 'start'], { stdio: 'inherit', env: process.env });
     const startedAt = Date.now();
-    console.log(JSON.stringify({ event: 'lk_agent_started' }));
+    console.log(JSON.stringify({ event: 'lk_agent_started', heap_mb: heapMb }));
     child.on('exit', (code) => {
       console.log(JSON.stringify({ event: 'lk_agent_exited', code }));
       if (stopping) return;
@@ -28,6 +31,7 @@ try {
   let stopAgent = () => {};
   if (livekitEnabled()) {
     loadLivekitConfig(); // Fail fast on missing settings, before spawning.
+    agentHeapMb();
     stopAgent = startLivekitAgent();
   }
   const bridge = createBridge(config);
