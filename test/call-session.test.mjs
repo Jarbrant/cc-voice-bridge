@@ -44,6 +44,7 @@ function setup(t, overrides = {}, admitResult = true) {
       ELKS_WEBSOCKET_NUMBER: 'synthetic-websocket-number',
     }),
     greetingGuardMs: 0,
+    greetingDelayMs: 0,
     interruptsEnabled: true,
     ...overrides,
   };

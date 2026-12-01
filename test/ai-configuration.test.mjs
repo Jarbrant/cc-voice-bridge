@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { performance } from 'node:perf_hooks';
 import { WebSocket } from 'ws';
 import { realtimeConfiguration, VoiceCall } from '../lib/call-session.mjs';
 import { loadConfig } from '../lib/config.mjs';
@@ -49,9 +50,9 @@ test('phone turn detection preserves the 450 ms silence window', () => {
   assert.equal(session.audio.input.turn_detection.silence_duration_ms, 450);
 });
 
-test('phone trial uses threshold 0.4', () => {
+test('phone trial uses threshold 0.28', () => {
   const { session } = realtimeConfiguration({ voice: 'coral' });
-  assert.equal(session.audio.input.turn_detection.threshold, 0.4);
+  assert.equal(session.audio.input.turn_detection.threshold, 0.28);
 });
 
 test('known AI rejection is diagnosed safely and closes startup exactly once', t => {
@@ -94,4 +95,41 @@ test('unknown AI diagnostic fields cannot leak arbitrary content', t => {
 test('phone trial omits input noise reduction', () => {
   const { session } = realtimeConfiguration({ voice: 'coral' });
   assert.equal(Object.hasOwn(session.audio.input, 'noise_reduction'), false);
+});
+
+
+test('greeting waits 1200 ms after AI configuration and startup sound stays blocked', t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const h = setup(t);
+  const update = h.ai.sent.find(row => row.type === 'session.update');
+  h.receive({ type: 'session.updated', session: update.session });
+  assert.equal(h.ai.sent.filter(row => row.type === 'response.create').length, 0);
+  h.call.onElks(Buffer.from(JSON.stringify({ t: 'audio', data: Buffer.alloc(160, 0xd5).toString('base64') })), false);
+  assert.equal(h.ai.sent.filter(row => row.type === 'input_audio_buffer.append').length, 0);
+  now = 1199;
+  t.mock.timers.tick(1199);
+  assert.equal(h.ai.sent.filter(row => row.type === 'response.create').length, 0);
+  now = 1200;
+  t.mock.timers.tick(1);
+  assert.equal(h.ai.sent.filter(row => row.type === 'response.create').length, 1);
+  now = 8001;
+  t.mock.timers.tick(6801);
+  assert.equal(h.call.greetingGuardActive(), true, 'delay must not shorten the 8000 ms greeting guard');
+  now = 9201;
+  t.mock.timers.tick(1200);
+  assert.equal(h.call.greetingGuardActive(), false);
+  assert.equal(h.ai.sent.filter(row => row.type === 'response.create').length, 1);
+});
+
+test('hangup during the 1200 ms wait cancels the greeting', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const h = setup(t);
+  const update = h.ai.sent.find(row => row.type === 'session.update');
+  h.receive({ type: 'session.updated', session: update.session });
+  h.call.onElks(Buffer.from(JSON.stringify({ t: 'bye', reason: 'hangup' })), false);
+  t.mock.timers.tick(2000);
+  assert.equal(h.call.finished, true);
+  assert.equal(h.ai.sent.filter(row => row.type === 'response.create').length, 0);
 });
