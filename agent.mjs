@@ -74,8 +74,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   cli.runApp(new ServerOptions({
     agent: fileURLToPath(import.meta.url),
     agentName: AGENT_NAME,
-    // One warm job process (one call at a time) so calls start without a cold
-    // fork; the worker's health server stays off the bridge's public port.
+    // LiveKit 1.11.0 substitutes its default for explicit zero. Keep exactly
+    // one warm job process; this does not itself limit active call concurrency.
     numIdleProcesses: idleJobProcesses(),
     // Log whether LiveKit has actually assigned a job, not just offered it.
     requestFunc: async (job) => {
